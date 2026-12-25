@@ -1,0 +1,11 @@
+.venv/
+data/
+dbt_wfm/target/
+dbt_wfm/logs/
+dbt_wfm/.user.yml
+*.duckdb*
+graphify-out/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env

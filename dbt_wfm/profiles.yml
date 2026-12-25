@@ -1,0 +1,23 @@
+dbt_wfm:
+  target: dev
+  outputs:
+    ci:
+      type: duckdb
+      path: "{{ env_var('WFM_CI_DUCKDB_PATH', './data/wfm_ci.duckdb') }}"
+      threads: 4
+      settings:
+        TimeZone: UTC
+    dev:
+      type: duckdb
+      path: "{{ env_var('WFM_DUCKDB_PATH', './data/wfm.duckdb') }}"
+      threads: 4
+      extensions:
+        - httpfs
+      settings:
+        TimeZone: UTC
+        s3_endpoint: "{{ env_var('WFM_S3_ENDPOINT', 'localhost:9000') }}"
+        s3_access_key_id: "{{ env_var('AWS_ACCESS_KEY_ID', 'minioadmin') }}"
+        s3_secret_access_key: "{{ env_var('AWS_SECRET_ACCESS_KEY', 'minioadmin') }}"
+        s3_url_style: path
+        s3_use_ssl: false
+        s3_region: us-east-1

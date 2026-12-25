@@ -1,0 +1,11 @@
+[sqlfluff]
+templater = dbt
+dialect = duckdb
+max_line_length = 120
+exclude_rules = CP02,ST06,RF04
+
+[sqlfluff:templater:dbt]
+project_dir = dbt_wfm
+profiles_dir = dbt_wfm
+profile = dbt_wfm
+target = ci

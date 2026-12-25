@@ -1,0 +1,136 @@
+version: 2
+
+models:
+  - name: dim_agent_scd2
+    description: "SCD Type 2 agent dimension built deterministically from the agent attribute changelog."
+    columns:
+      - name: agent_sk
+        data_tests:
+          - unique
+          - not_null
+      - name: agent_id
+        data_tests:
+          - not_null
+      - name: name
+        data_tests:
+          - not_null
+      - name: team
+        data_tests:
+          - not_null
+      - name: site
+        data_tests:
+          - not_null
+      - name: skill
+        data_tests:
+          - not_null
+      - name: valid_from
+        data_tests:
+          - not_null
+      - name: is_current
+        data_tests:
+          - not_null
+
+  - name: fct_interval_performance
+    description: "15-minute agent interval adherence, conformance, and occupancy fact table joined to SCD2 agent attributes."
+    columns:
+      - name: agent_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_agent_scd2')
+                field: agent_sk
+      - name: agent_id
+        data_tests:
+          - not_null
+      - name: interval_start
+        data_tests:
+          - not_null
+      - name: interval_date
+        data_tests:
+          - not_null
+      - name: scheduled_activity
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 'Open'
+                  - 'Break'
+                  - 'Lunch'
+                  - 'Training'
+                  - 'Off'
+      - name: scheduled_seconds
+        data_tests:
+          - not_null
+      - name: in_adherence_seconds
+        data_tests:
+          - not_null
+      - name: available_seconds
+        data_tests:
+          - not_null
+      - name: on_call_seconds
+        data_tests:
+          - not_null
+      - name: acw_seconds
+        data_tests:
+          - not_null
+      - name: break_seconds
+        data_tests:
+          - not_null
+      - name: lunch_seconds
+        data_tests:
+          - not_null
+      - name: training_seconds
+        data_tests:
+          - not_null
+      - name: offline_seconds
+        data_tests:
+          - not_null
+      - name: worked_seconds
+        data_tests:
+          - not_null
+      - name: total_state_seconds
+        data_tests:
+          - not_null
+      - name: handle_seconds
+        data_tests:
+          - not_null
+
+  - name: fct_agent_adherence
+    description: "Daily agent adherence, conformance, and occupancy rollup recomputed from summed seconds."
+    columns:
+      - name: agent_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_agent_scd2')
+                field: agent_sk
+      - name: agent_id
+        data_tests:
+          - not_null
+      - name: interval_date
+        data_tests:
+          - not_null
+      - name: scheduled_seconds
+        data_tests:
+          - not_null
+      - name: in_adherence_seconds
+        data_tests:
+          - not_null
+      - name: worked_seconds
+        data_tests:
+          - not_null
+      - name: offline_seconds
+        data_tests:
+          - not_null
+      - name: total_state_seconds
+        data_tests:
+          - not_null
+      - name: handle_seconds
+        data_tests:
+          - not_null
+      - name: available_seconds
+        data_tests:
+          - not_null

@@ -1,0 +1,16 @@
+name: 'dbt_wfm'
+version: '1.0.0'
+config-version: 2
+
+profile: 'dbt_wfm'
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  dbt_wfm:
+    +materialized: table

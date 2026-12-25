@@ -1,0 +1,34 @@
+[project]
+name = "wfm"
+version = "0.1.0"
+description = "Workforce Management (WFM) Lakehouse MVP with DuckDB, dbt, PyArrow, MinIO, and Airflow 3"
+readme = "README.md"
+authors = [
+    { name = "Sweetpotato", email = "67162997+sweetpotatoX@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "dbt-duckdb>=1.12.0",
+    "duckdb>=2.0.1",
+    "pyarrow>=27.0.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "sqlfluff>=4.6.1",
+    "sqlfluff-templater-dbt>=4.6.1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

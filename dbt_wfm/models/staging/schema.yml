@@ -1,0 +1,86 @@
+version: 2
+
+models:
+  - name: stg_agent_state_intervals
+    description: "Typed staging model over Silver 15-minute agent state intervals."
+    columns:
+      - name: agent_id
+        data_tests:
+          - not_null
+      - name: interval_start
+        data_tests:
+          - not_null
+      - name: interval_date
+        data_tests:
+          - not_null
+      - name: state
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 'Available'
+                  - 'On-Call'
+                  - 'ACW'
+                  - 'Break'
+                  - 'Lunch'
+                  - 'Training'
+                  - 'Offline'
+      - name: seconds
+        data_tests:
+          - not_null
+      - name: is_inferred_end
+        data_tests:
+          - not_null
+      - name: event_id
+        data_tests:
+          - not_null
+
+  - name: stg_schedule_intervals
+    description: "Typed staging model over Silver 15-minute schedule intervals."
+    columns:
+      - name: agent_id
+        data_tests:
+          - not_null
+      - name: interval_start
+        data_tests:
+          - not_null
+      - name: interval_date
+        data_tests:
+          - not_null
+      - name: activity
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 'Open'
+                  - 'Break'
+                  - 'Lunch'
+                  - 'Training'
+                  - 'Off'
+      - name: seconds
+        data_tests:
+          - not_null
+
+  - name: stg_agents_changelog
+    description: "Typed staging model over Bronze agent attribute changelog."
+    columns:
+      - name: agent_id
+        data_tests:
+          - not_null
+      - name: name
+        data_tests:
+          - not_null
+      - name: team
+        data_tests:
+          - not_null
+      - name: site
+        data_tests:
+          - not_null
+      - name: skill
+        data_tests:
+          - not_null
+      - name: updated_at
+        data_tests:
+          - not_null

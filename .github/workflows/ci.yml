@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint Python with ruff
+        run: uv run ruff check .
+
+      - name: Run unit tests
+        run: uv run pytest -q
+
+      - name: Generate CI fixture and ingest Silver
+        env:
+          WFM_STORAGE_ROOT: ./data
+        run: |
+          uv run python -m wfm.generator.simulate --agents 10 --days 2 --start 2026-11-01 --seed 42
+          uv run python -m wfm.ingest.bronze_to_silver --date 2026-11-01
+          uv run python -m wfm.ingest.bronze_to_silver --date 2026-11-02
+
+      - name: Lint SQL with sqlfluff
+        run: uv run sqlfluff lint dbt_wfm/models dbt_wfm/tests
+
+      - name: Build and test dbt models
+        run: uv run dbt build --no-partial-parse --warn-error --project-dir dbt_wfm --profiles-dir dbt_wfm --target ci
