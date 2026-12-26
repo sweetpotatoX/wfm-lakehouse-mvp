@@ -1,4 +1,4 @@
-.PHONY: up generate test dbt env
+.PHONY: up generate test dbt env export-dashboard
 
 up:
 	docker compose up -d
@@ -14,3 +14,6 @@ dbt:
 
 env:
 	uv run python -c "import shutil,os; os.path.exists('.env') or shutil.copy('.env.example','.env')"
+
+export-dashboard:
+	uv run python scripts/export_dashboard.py
