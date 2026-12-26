@@ -1,0 +1,68 @@
+name: Deploy dbt docs
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Generate CI fixture and ingest Silver
+        env:
+          WFM_STORAGE_ROOT: ./data
+        run: |
+          uv run python -m wfm.generator.simulate --agents 10 --days 2 --start 2026-11-01 --seed 42
+          uv run python -m wfm.ingest.bronze_to_silver --date 2026-11-01
+          uv run python -m wfm.ingest.bronze_to_silver --date 2026-11-02
+
+      - name: Build dbt models
+        run: uv run dbt build --project-dir dbt_wfm --profiles-dir dbt_wfm --target ci
+
+      - name: Generate dbt docs
+        run: uv run dbt docs generate --project-dir dbt_wfm --profiles-dir dbt_wfm --target ci
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dbt_wfm/target
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
