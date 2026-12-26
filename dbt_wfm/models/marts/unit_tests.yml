@@ -1,0 +1,45 @@
+unit_tests:
+  - name: test_team_daily_absence_shrinkage
+    description: "One absent agent and one present agent yield exact agent_days, absent_agent_days, and weighted absence_shrinkage_pct."
+    model: fct_team_daily
+    given:
+      - input: ref('fct_agent_adherence')
+        rows:
+          - agent_id: 1
+            local_date: '2026-11-02'
+            site: 'NYC'
+            team: 'Billing'
+            scheduled_seconds: 18000
+            in_adherence_seconds: 0
+            worked_seconds: 0
+            handle_seconds: 0
+            available_seconds: 0
+            total_state_seconds: 18000
+          - agent_id: 2
+            local_date: '2026-11-02'
+            site: 'NYC'
+            team: 'Billing'
+            scheduled_seconds: 36000
+            in_adherence_seconds: 27000
+            worked_seconds: 36000
+            handle_seconds: 18000
+            available_seconds: 6000
+            total_state_seconds: 36000
+    expect:
+      rows:
+        - local_date: '2026-11-02'
+          site: 'NYC'
+          team: 'Billing'
+          scheduled_seconds: 54000
+          in_adherence_seconds: 27000
+          worked_seconds: 36000
+          handle_seconds: 18000
+          available_seconds: 6000
+          total_state_seconds: 54000
+          agent_days: 2
+          absent_agent_days: 1
+          absent_scheduled_seconds: 18000
+          adherence_pct: 50.0
+          conformance_pct: 66.6667
+          occupancy_pct: 75.0
+          absence_shrinkage_pct: 33.3333
