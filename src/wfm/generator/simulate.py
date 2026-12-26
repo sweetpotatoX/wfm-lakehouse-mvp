@@ -53,12 +53,16 @@ PERSONAS: tuple[tuple[str, float, float], ...] = (
     ("chronic", 0.10, 2.20),
 )
 # Tuned so 30-day fleet adherence lands ~86-90%, median agent-day ~88-92%,
-# Enterprise ~92%, Support-Tier1 ~83%, and full-day absence stays near 3%.
+# team spread >= 7 pp, full-day absence stays near 3%, and deviations are
+# distributed across Open segments rather than concentrated at shift close.
 BASE_ABSENCE_PROB = 0.036
 MAX_ABSENCE_PROB = 0.12
-BASE_LATE_PROB = 0.85
-BASE_OVERRUN_PROB = 0.95
-BASE_EARLY_PROB = 0.85
+BASE_LATE_PROB = 0.35
+BASE_OVERRUN_PROB = 0.48
+BASE_EARLY_PROB = 0.20
+BASE_MID_SHIFT_AUX_PROB = 0.95
+MID_SHIFT_AUX_TWO_PROB = 0.70
+MID_SHIFT_AUX_BREAK_PROB = 0.80
 MAX_DEVIATION_PROB = 0.95
 OVERTIME_PROB = 0.08
 
@@ -303,6 +307,40 @@ def _generate_open_events(
     return events
 
 
+def _plan_mid_shift_aux(
+    start: datetime,
+    end: datetime,
+    rng: random.Random,
+    deviation_mult: float,
+) -> list[tuple[str, datetime, datetime]]:
+    """Plan 1-2 brief Break/Offline interruptions strictly inside [start, end)."""
+    if deviation_mult <= 0.0:
+        return []
+    span_s = int((end - start).total_seconds())
+    if span_s < 900:
+        return []
+    if rng.random() >= min(MAX_DEVIATION_PROB, BASE_MID_SHIFT_AUX_PROB * deviation_mult):
+        return []
+
+    count = (2 if rng.random() < MID_SHIFT_AUX_TWO_PROB else 1) if span_s >= 1800 else 1
+    margin_s = 60
+    planned: list[tuple[str, datetime, datetime]] = []
+    for slot_idx in range(count):
+        slot_start_s = (slot_idx * span_s) // count
+        slot_end_s = ((slot_idx + 1) * span_s) // count
+        slot_len_s = slot_end_s - slot_start_s
+        max_dur_s = slot_len_s - 2 * margin_s
+        if max_dur_s < 240:
+            continue
+        dur_s = min(rng.randint(5, 12) * 60, max_dur_s)
+        offset_s = rng.randint(margin_s, slot_len_s - margin_s - dur_s)
+        aux_start = start + timedelta(seconds=slot_start_s + offset_s)
+        aux_end = aux_start + timedelta(seconds=dur_s)
+        aux_state = "Break" if rng.random() < MID_SHIFT_AUX_BREAK_PROB else "Offline"
+        planned.append((aux_state, aux_start, aux_end))
+    return planned
+
+
 def _generate_shift_events(
     agent_id: int,
     segments: list[tuple[datetime, datetime, str]],
@@ -322,7 +360,7 @@ def _generate_shift_events(
         return []
 
     late_min = (
-        rng.randint(10, 25)
+        rng.randint(4, 15)
         if deviation_mult > 0.0
         and rng.random() < min(MAX_DEVIATION_PROB, BASE_LATE_PROB * deviation_mult)
         else 0
@@ -333,7 +371,7 @@ def _generate_shift_events(
         else 0
     )
     early_leave_min = (
-        rng.randint(25, 45)
+        rng.randint(10, 25)
         if deviation_mult > 0.0
         and overtime_min == 0
         and rng.random() < min(MAX_DEVIATION_PROB, BASE_EARLY_PROB * deviation_mult)
@@ -356,7 +394,7 @@ def _generate_shift_events(
                 max_end = next_end - timedelta(minutes=1)
                 if early_end is not None:
                     max_end = min(max_end, early_end)
-                overrun_min = rng.randint(6, 15)
+                overrun_min = rng.randint(3, 10)
                 cand_end = min(seg_end + timedelta(minutes=overrun_min), max_end)
                 if cand_end > seg_end:
                     ev_end = cand_end
@@ -379,7 +417,16 @@ def _generate_shift_events(
             next_open_start = None
         eff_end = min(seg_end, early_end) if early_end is not None else seg_end
         if cursor < eff_end:
-            events.extend(_generate_open_events(agent_id, cursor, eff_end, rng))
+            sub_cursor = cursor
+            for aux_state, aux_start, aux_end in _plan_mid_shift_aux(
+                cursor, eff_end, rng, deviation_mult
+            ):
+                if aux_start > sub_cursor:
+                    events.extend(_generate_open_events(agent_id, sub_cursor, aux_start, rng))
+                events.append(_make_event(agent_id, aux_state, aux_start, aux_end, rng))
+                sub_cursor = aux_end
+            if sub_cursor < eff_end:
+                events.extend(_generate_open_events(agent_id, sub_cursor, eff_end, rng))
 
     if early_end is not None:
         events.append(_make_event(agent_id, "Offline", early_end, shift_end, rng))
