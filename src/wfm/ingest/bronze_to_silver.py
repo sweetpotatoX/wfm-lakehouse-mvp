@@ -358,6 +358,7 @@ def _overwrite_partition(
         if fs.get_file_info(dir_path).type == pafs.FileType.File:
             fs.delete_file(dir_path)
         ensure_parent_dir(fs, target_path)
+        # shortcut: S3 move is CopyObject+DeleteObject and state/schedule swap separately; upgrade to Iceberg/Delta for multi-table ACID commits
         fs.move(tmp_path, target_path)
     finally:
         with contextlib.suppress(OSError):
