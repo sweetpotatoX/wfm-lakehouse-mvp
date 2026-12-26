@@ -17,7 +17,7 @@ with all_seconds as (
     select
         'fct_agent_adherence' as model_name,
         agent_id,
-        cast(interval_date as varchar) as grain_key,
+        cast(local_date as varchar) as grain_key,
         scheduled_seconds,
         in_adherence_seconds,
         worked_seconds,

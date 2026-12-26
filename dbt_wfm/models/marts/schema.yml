@@ -43,10 +43,26 @@ models:
       - name: agent_id
         data_tests:
           - not_null
+      - name: site
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('sites')
+                field: site
+      - name: team
+        data_tests:
+          - not_null
       - name: interval_start
         data_tests:
           - not_null
       - name: interval_date
+        data_tests:
+          - not_null
+      - name: local_interval_start
+        data_tests:
+          - not_null
+      - name: local_date
         data_tests:
           - not_null
       - name: scheduled_activity
@@ -98,7 +114,7 @@ models:
           - not_null
 
   - name: fct_agent_adherence
-    description: "Daily agent adherence, conformance, and occupancy rollup recomputed from summed seconds."
+    description: "Site-local daily agent adherence, conformance, and occupancy rollup recomputed from summed seconds."
     columns:
       - name: agent_sk
         data_tests:
@@ -110,7 +126,13 @@ models:
       - name: agent_id
         data_tests:
           - not_null
-      - name: interval_date
+      - name: local_date
+        data_tests:
+          - not_null
+      - name: site
+        data_tests:
+          - not_null
+      - name: team
         data_tests:
           - not_null
       - name: scheduled_seconds
@@ -132,5 +154,45 @@ models:
         data_tests:
           - not_null
       - name: available_seconds
+        data_tests:
+          - not_null
+
+  - name: fct_team_daily
+    description: "Daily team adherence, conformance, occupancy, and absence shrinkage mart at (local_date, site, team) grain."
+    columns:
+      - name: local_date
+        data_tests:
+          - not_null
+      - name: site
+        data_tests:
+          - not_null
+      - name: team
+        data_tests:
+          - not_null
+      - name: scheduled_seconds
+        data_tests:
+          - not_null
+      - name: in_adherence_seconds
+        data_tests:
+          - not_null
+      - name: worked_seconds
+        data_tests:
+          - not_null
+      - name: handle_seconds
+        data_tests:
+          - not_null
+      - name: available_seconds
+        data_tests:
+          - not_null
+      - name: total_state_seconds
+        data_tests:
+          - not_null
+      - name: agent_days
+        data_tests:
+          - not_null
+      - name: absent_agent_days
+        data_tests:
+          - not_null
+      - name: absent_scheduled_seconds
         data_tests:
           - not_null
