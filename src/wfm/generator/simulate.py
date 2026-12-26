@@ -40,6 +40,28 @@ SITE_LOCAL_SHIFT_HOURS: dict[str, tuple[int, ...]] = {
 }
 SKILLS = ("Voice-EN", "Voice-ES", "Chat-Tech", "Email-Billing", "VIP-Escalation")
 
+TEAM_DEVIATION_MULT: dict[str, float] = {
+    "Enterprise": 0.45,
+    "Support-Tier2": 0.70,
+    "Retention": 0.95,
+    "Billing": 1.15,
+    "Support-Tier1": 1.60,
+}
+PERSONAS: tuple[tuple[str, float, float], ...] = (
+    ("reliable", 0.60, 0.55),
+    ("average", 0.30, 1.10),
+    ("chronic", 0.10, 2.20),
+)
+# Tuned so 30-day fleet adherence lands ~86-90%, median agent-day ~88-92%,
+# Enterprise ~92%, Support-Tier1 ~83%, and full-day absence stays near 3%.
+BASE_ABSENCE_PROB = 0.036
+MAX_ABSENCE_PROB = 0.12
+BASE_LATE_PROB = 0.85
+BASE_OVERRUN_PROB = 0.95
+BASE_EARLY_PROB = 0.85
+MAX_DEVIATION_PROB = 0.95
+OVERTIME_PROB = 0.08
+
 FIRST_NAMES = (
     "Alex",
     "Jordan",
@@ -121,6 +143,17 @@ def _resolve_shift_start_utc(shift_date: date, local_hour: int, tz_name: str) ->
     )
 
 
+def _pick_persona(rng: random.Random) -> tuple[str, float]:
+    """Deterministically assign an agent adherence persona and deviation multiplier."""
+    roll = rng.random()
+    cumulative = 0.0
+    for name, weight, mult in PERSONAS:
+        cumulative += weight
+        if roll < cumulative:
+            return name, mult
+    return PERSONAS[-1][0], PERSONAS[-1][2]
+
+
 def _build_agents(
     num_agents: int,
     start_date: date,
@@ -142,6 +175,7 @@ def _build_agents(
 
         local_hours = SITE_LOCAL_SHIFT_HOURS[site]
         local_shift_hour = local_hours[((agent_id - 1) // len(SITES)) % len(local_hours)]
+        persona, persona_mult = _pick_persona(rng)
         agents.append(
             {
                 "agent_id": agent_id,
@@ -150,6 +184,8 @@ def _build_agents(
                 "site": site,
                 "skill": skill,
                 "local_shift_hour": local_shift_hour,
+                "persona": persona,
+                "persona_mult": persona_mult,
             }
         )
         changelog_rows.append(
@@ -239,44 +275,127 @@ def _make_event(
     }
 
 
+def _generate_open_events(
+    agent_id: int,
+    start: datetime,
+    end: datetime,
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    """Emit contiguous Available/On-Call/ACW events covering [start, end)."""
+    events: list[dict[str, Any]] = []
+    cursor = start
+    while cursor < end:
+        avail_end = min(cursor + timedelta(seconds=rng.randint(60, 300)), end)
+        events.append(_make_event(agent_id, "Available", cursor, avail_end, rng))
+        cursor = avail_end
+        if cursor >= end:
+            break
+
+        call_end = min(cursor + timedelta(seconds=rng.randint(180, 540)), end)
+        events.append(_make_event(agent_id, "On-Call", cursor, call_end, rng))
+        cursor = call_end
+        if cursor >= end:
+            break
+
+        acw_end = min(cursor + timedelta(seconds=rng.randint(45, 180)), end)
+        events.append(_make_event(agent_id, "ACW", cursor, acw_end, rng))
+        cursor = acw_end
+    return events
+
+
 def _generate_shift_events(
     agent_id: int,
     segments: list[tuple[datetime, datetime, str]],
     rng: random.Random,
+    deviation_mult: float = 0.0,
 ) -> list[dict[str, Any]]:
+    if not segments:
+        return []
+
+    if segments[-1][2] == "Off":
+        return [_make_event(agent_id, "Offline", s, e, rng) for s, e, _ in segments]
+
+    shift_end = segments[-1][1]
+    if deviation_mult > 0.0 and rng.random() < min(
+        MAX_ABSENCE_PROB, BASE_ABSENCE_PROB * deviation_mult
+    ):
+        return []
+
+    late_min = (
+        rng.randint(10, 25)
+        if deviation_mult > 0.0
+        and rng.random() < min(MAX_DEVIATION_PROB, BASE_LATE_PROB * deviation_mult)
+        else 0
+    )
+    overtime_min = (
+        rng.randint(15, 60)
+        if deviation_mult > 0.0 and rng.random() < OVERTIME_PROB
+        else 0
+    )
+    early_leave_min = (
+        rng.randint(25, 45)
+        if deviation_mult > 0.0
+        and overtime_min == 0
+        and rng.random() < min(MAX_DEVIATION_PROB, BASE_EARLY_PROB * deviation_mult)
+        else 0
+    )
+    early_end = shift_end - timedelta(minutes=early_leave_min) if early_leave_min > 0 else None
+
     events: list[dict[str, Any]] = []
-    for seg_start, seg_end, activity in segments:
-        if activity in ("Break", "Lunch", "Training"):
-            events.append(_make_event(agent_id, activity, seg_start, seg_end, rng))
+    next_open_start: datetime | None = None
+    for idx, (seg_start, seg_end, activity) in enumerate(segments):
+        if activity in ("Break", "Lunch"):
+            ev_end = seg_end
+            if (
+                deviation_mult > 0.0
+                and idx + 1 < len(segments)
+                and segments[idx + 1][2] == "Open"
+                and rng.random() < min(MAX_DEVIATION_PROB, BASE_OVERRUN_PROB * deviation_mult)
+            ):
+                next_end = segments[idx + 1][1]
+                max_end = next_end - timedelta(minutes=1)
+                if early_end is not None:
+                    max_end = min(max_end, early_end)
+                overrun_min = rng.randint(6, 15)
+                cand_end = min(seg_end + timedelta(minutes=overrun_min), max_end)
+                if cand_end > seg_end:
+                    ev_end = cand_end
+                    next_open_start = cand_end
+            if ev_end > seg_start:
+                events.append(_make_event(agent_id, activity, seg_start, ev_end, rng))
             continue
 
-        if activity == "Off":
-            events.append(_make_event(agent_id, "Offline", seg_start, seg_end, rng))
+        if activity == "Training":
+            eff_end = min(seg_end, early_end) if early_end is not None else seg_end
+            if eff_end > seg_start:
+                events.append(_make_event(agent_id, activity, seg_start, eff_end, rng))
             continue
 
         cursor = seg_start
-        while cursor < seg_end:
-            avail_secs = rng.randint(60, 300)
-            avail_end = min(cursor + timedelta(seconds=avail_secs), seg_end)
-            events.append(_make_event(agent_id, "Available", cursor, avail_end, rng))
-            cursor = avail_end
-            if cursor >= seg_end:
-                break
+        if idx == 0 and late_min > 0:
+            cursor = max(cursor, seg_start + timedelta(minutes=late_min))
+        if next_open_start is not None:
+            cursor = max(cursor, next_open_start)
+            next_open_start = None
+        eff_end = min(seg_end, early_end) if early_end is not None else seg_end
+        if cursor < eff_end:
+            events.extend(_generate_open_events(agent_id, cursor, eff_end, rng))
 
-            call_secs = rng.randint(180, 540)
-            call_end = min(cursor + timedelta(seconds=call_secs), seg_end)
-            events.append(_make_event(agent_id, "On-Call", cursor, call_end, rng))
-            cursor = call_end
-            if cursor >= seg_end:
-                break
-
-            acw_secs = rng.randint(45, 180)
-            acw_end = min(cursor + timedelta(seconds=acw_secs), seg_end)
-            events.append(_make_event(agent_id, "ACW", cursor, acw_end, rng))
-            cursor = acw_end
-
-    if segments and segments[-1][2] != "Off":
-        shift_end = segments[-1][1]
+    if early_end is not None:
+        events.append(_make_event(agent_id, "Offline", early_end, shift_end, rng))
+    elif overtime_min > 0:
+        ot_end = shift_end + timedelta(minutes=overtime_min)
+        events.extend(_generate_open_events(agent_id, shift_end, ot_end, rng))
+        events.append(
+            _make_event(
+                agent_id,
+                "Offline",
+                ot_end,
+                ot_end + timedelta(minutes=rng.randint(5, 15)),
+                rng,
+            )
+        )
+    else:
         events.append(
             _make_event(
                 agent_id,
@@ -413,7 +532,8 @@ def simulate(
                     }
                 )
 
-            for ev in _generate_shift_events(agent_id, segments, rng):
+            deviation_mult = TEAM_DEVIATION_MULT[agent["team"]] * agent["persona_mult"]
+            for ev in _generate_shift_events(agent_id, segments, rng, deviation_mult):
                 base_records.append((dt_str, ev))
 
         schedule_path = join_fs_path(

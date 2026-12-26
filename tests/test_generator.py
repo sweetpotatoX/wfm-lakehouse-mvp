@@ -15,6 +15,8 @@ from typing import Any
 import pyarrow.parquet as pq
 import pytest
 
+from wfm.generator.simulate import simulate
+
 AGENTS = 40
 DAYS = 10
 START_DATE = "2026-11-01"
@@ -290,3 +292,194 @@ def test_agents_changelog_coverage_and_updates(
         if len({(r["team"], r["skill"]) for r in rows_by_agent[aid]}) > 1
     ]
     assert changed_team_or_skill, "Expected some agents to change team or skill"
+
+
+def _load_working_shifts(
+    storage_root: Path,
+) -> dict[tuple[int, str], tuple[datetime, datetime, list[dict[str, Any]]]]:
+    shifts: dict[tuple[int, str], tuple[datetime, datetime, list[dict[str, Any]]]] = {}
+    for path in sorted((storage_root / "bronze" / "schedules").glob("dt=*/schedules.parquet")):
+        dt_str = path.parent.name.split("=", 1)[1]
+        by_agent: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for row in pq.read_table(path).to_pylist():
+            by_agent[row["agent_id"]].append(row)
+        for agent_id, agent_rows in by_agent.items():
+            agent_rows.sort(key=lambda r: _to_utc_datetime(r["start_ts"]))
+            if agent_rows[0]["activity"] == "Off":
+                continue
+            shifts[(agent_id, dt_str)] = (
+                _to_utc_datetime(agent_rows[0]["start_ts"]),
+                _to_utc_datetime(agent_rows[-1]["end_ts"]),
+                agent_rows,
+            )
+    return shifts
+
+
+def _load_events_unchecked(
+    storage_root: Path,
+) -> dict[int, list[tuple[str, datetime, datetime | None]]]:
+    by_agent: dict[int, list[tuple[str, datetime, datetime | None]]] = defaultdict(list)
+    seen: set[str] = set()
+    for path in sorted((storage_root / "bronze" / "agent_states").glob("dt=*/events.jsonl")):
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                rec, start_ts, end_ts, _ = _validate_event_record(json.loads(raw_line))
+            except (json.JSONDecodeError, ValueError, TypeError):
+                continue
+            if rec["event_id"] in seen:
+                continue
+            seen.add(rec["event_id"])
+            by_agent[rec["agent_id"]].append((rec["state"], start_ts, end_ts))
+    for agent_events in by_agent.values():
+        agent_events.sort(key=lambda e: e[1])
+    return by_agent
+
+
+def test_shift_utc_start_date_matches_partition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WFM_STORAGE_ROOT", str(tmp_path))
+    _run_generator(tmp_path)
+
+    for path in sorted((tmp_path / "bronze" / "schedules").glob("dt=*/schedules.parquet")):
+        dt_str = path.parent.name.split("=", 1)[1]
+        min_start_by_agent: dict[int, datetime] = {}
+        for row in pq.read_table(path).to_pylist():
+            start_ts = _to_utc_datetime(row["start_ts"])
+            agent_id = row["agent_id"]
+            if agent_id not in min_start_by_agent or start_ts < min_start_by_agent[agent_id]:
+                min_start_by_agent[agent_id] = start_ts
+        assert min_start_by_agent, f"Empty schedule partition: {dt_str}"
+        for agent_id, shift_start in min_start_by_agent.items():
+            assert shift_start.date().isoformat() == dt_str, (
+                f"Agent {agent_id} start {shift_start.isoformat()} != partition {dt_str}"
+            )
+
+
+def test_nyc_dst_shifts_utc_start_hour(tmp_path: Path) -> None:
+    simulate(
+        num_agents=AGENTS,
+        days=3,
+        start_date=date(2026, 10, 31),
+        seed=SEED,
+        storage_root=str(tmp_path),
+    )
+    changelog = pq.read_table(
+        tmp_path / "bronze" / "agents" / "agents_changelog.parquet"
+    ).to_pylist()
+    nyc_agents = {row["agent_id"] for row in changelog if row["site"] == "NYC"}
+    assert nyc_agents, "Expected at least one NYC agent"
+
+    shifts = _load_working_shifts(tmp_path)
+    for agent_id in sorted(nyc_agents):
+        oct31_start, _, _ = shifts[(agent_id, "2026-10-31")]
+        nov02_start, _, _ = shifts[(agent_id, "2026-11-02")]
+        assert nov02_start.hour == oct31_start.hour + 1, (
+            f"NYC agent {agent_id} DST shift expected +1h: "
+            f"{oct31_start.isoformat()} -> {nov02_start.isoformat()}"
+        )
+
+
+def test_overtime_shifts_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WFM_STORAGE_ROOT", str(tmp_path))
+    _run_generator(tmp_path)
+
+    shifts = _load_working_shifts(tmp_path)
+    events_by_agent = _load_events_unchecked(tmp_path)
+
+    overtime_shifts = 0
+    for (agent_id, _dt_str), (_ws, we, _rows) in shifts.items():
+        ot_cutoff = we + timedelta(hours=2)
+        if any(
+            we <= start_ts < ot_cutoff and state != "Offline"
+            for state, start_ts, _ in events_by_agent[agent_id]
+        ):
+            overtime_shifts += 1
+    assert overtime_shifts > 0, "Expected at least one overtime shift with non-Offline post-shift events"
+
+
+def test_absence_rate_and_team_deviation_spread(tmp_path: Path) -> None:
+    simulate(
+        num_agents=100,
+        days=15,
+        start_date=date(2026, 11, 1),
+        seed=SEED,
+        storage_root=str(tmp_path),
+    )
+    shifts = _load_working_shifts(tmp_path)
+    events_by_agent = _load_events_unchecked(tmp_path)
+
+    changelog_rows = pq.read_table(
+        tmp_path / "bronze" / "agents" / "agents_changelog.parquet"
+    ).to_pylist()
+    cl_by_agent: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for row in changelog_rows:
+        cl_by_agent[row["agent_id"]].append(row)
+    for agent_rows in cl_by_agent.values():
+        agent_rows.sort(key=lambda r: _to_utc_datetime(r["updated_at"]))
+
+    def _effective_team(agent_id: int, ts: datetime) -> str:
+        team = cl_by_agent[agent_id][0]["team"]
+        for row in cl_by_agent[agent_id]:
+            if _to_utc_datetime(row["updated_at"]) <= ts:
+                team = row["team"]
+        return team
+
+    open_states = frozenset({"Available", "On-Call", "ACW"})
+    absent_shifts = 0
+    team_scheduled: dict[str, float] = defaultdict(float)
+    team_in_adherence: dict[str, float] = defaultdict(float)
+
+    for (agent_id, _dt_str), (ws, we, seg_rows) in shifts.items():
+        window_end = we + timedelta(hours=2)
+        agent_events = events_by_agent[agent_id]
+        shift_events = [
+            (idx, ev) for idx, ev in enumerate(agent_events) if ws <= ev[1] < window_end
+        ]
+        team = _effective_team(agent_id, ws)
+        sched_secs = sum(
+            (_to_utc_datetime(r["end_ts"]) - _to_utc_datetime(r["start_ts"])).total_seconds()
+            for r in seg_rows
+        )
+        team_scheduled[team] += sched_secs
+
+        if not shift_events:
+            absent_shifts += 1
+            continue
+
+        resolved: list[tuple[str, datetime, datetime]] = []
+        for idx, (state, start_ts, end_ts) in shift_events:
+            next_start = agent_events[idx + 1][1] if idx + 1 < len(agent_events) else None
+            if end_ts is None:
+                eff_end = min(we, next_start) if next_start is not None else we
+            else:
+                eff_end = min(end_ts, next_start) if next_start is not None else end_ts
+            if eff_end > start_ts:
+                resolved.append((state, start_ts, eff_end))
+
+        in_adh = 0.0
+        for row in seg_rows:
+            activity = row["activity"]
+            seg_s = _to_utc_datetime(row["start_ts"])
+            seg_e = _to_utc_datetime(row["end_ts"])
+            valid_states = open_states if activity == "Open" else frozenset({activity})
+            for state, ev_s, ev_e in resolved:
+                if state in valid_states:
+                    ov_s = max(seg_s, ev_s)
+                    ov_e = min(seg_e, ev_e)
+                    if ov_e > ov_s:
+                        in_adh += (ov_e - ov_s).total_seconds()
+        team_in_adherence[team] += in_adh
+
+    absence_rate = absent_shifts / len(shifts)
+    assert abs(absence_rate - 0.03) <= 0.015, (
+        f"Absence rate {absence_rate:.2%} outside 3% ± 1.5pp ({absent_shifts}/{len(shifts)})"
+    )
+
+    t1_dev = 1.0 - team_in_adherence["Support-Tier1"] / team_scheduled["Support-Tier1"]
+    ent_dev = 1.0 - team_in_adherence["Enterprise"] / team_scheduled["Enterprise"]
+    assert t1_dev > ent_dev, (
+        f"Expected Support-Tier1 deviation ({t1_dev:.2%}) > Enterprise ({ent_dev:.2%})"
+    )
