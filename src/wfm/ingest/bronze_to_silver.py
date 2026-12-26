@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import logging
 import os
 import posixpath
 from collections import defaultdict
@@ -20,6 +21,13 @@ import pyarrow.parquet as pq
 
 from wfm.ingest.slice_intervals import slice_state
 from wfm.storage import ensure_parent_dir, get_fs, join_fs_path
+
+logger = logging.getLogger(__name__)
+
+
+class DataQualityError(RuntimeError):
+    """Raised when the run DLQ rate exceeds WFM_DLQ_MAX_RATE."""
+
 
 VALID_STATES = frozenset(
     {"Available", "On-Call", "ACW", "Break", "Lunch", "Training", "Offline"}
@@ -441,6 +449,46 @@ def run(run_date: date, storage_root: str) -> dict[str, Any]:
         pa.Table.from_pylist(dlq_rows, schema=DLQ_SCHEMA),
         tmp_dir=dlq_tmp_dir,
     )
+
+    input_lines = len(curr_valid) + len(parse_dlq)
+    dedup_dropped = (len(prev_valid) + len(curr_valid)) - len(deduped)
+    dlq_count = len(dlq_rows)
+    dlq_rate = round(dlq_count / max(input_lines, 1), 6)
+    max_rate = float(os.environ.get("WFM_DLQ_MAX_RATE", "0.05"))
+
+    metrics: dict[str, Any] = {
+        "date": curr_str,
+        "input_lines": input_lines,
+        "valid": len(curr_valid),
+        "dedup_dropped": dedup_dropped,
+        "dlq": dlq_count,
+        "silver_state_rows": len(state_rows),
+        "silver_schedule_rows": len(schedule_silver_rows),
+        "dlq_rate": dlq_rate,
+        "valid_events": len(curr_valid),
+        "deduped_events": len(deduped),
+        "resolved_events": len(resolved),
+        "dlq_rows": dlq_count,
+        "state_intervals": len(state_rows),
+        "schedule_intervals": len(schedule_silver_rows),
+    }
+
+    logger.info("[WFM_RUN_METRICS] %s", json.dumps(metrics))
+
+    if dlq_rate > max_rate:
+        raise DataQualityError(
+            f"DLQ rate {dlq_rate:.4f} exceeds max {max_rate:.4f} for {curr_str} "
+            f"(dlq={dlq_count} / input={input_lines})"
+        )
+    if dlq_rate > 0.02:
+        logger.warning(
+            "Elevated DLQ rate %.4f for %s (dlq=%d / input=%d)",
+            dlq_rate,
+            curr_str,
+            dlq_count,
+            input_lines,
+        )
+
     _overwrite_partition(
         fs,
         state_dir,
@@ -456,15 +504,7 @@ def run(run_date: date, storage_root: str) -> dict[str, Any]:
         tmp_dir=sched_tmp_dir,
     )
 
-    return {
-        "date": curr_str,
-        "valid_events": len(curr_valid),
-        "deduped_events": len(deduped),
-        "resolved_events": len(resolved),
-        "dlq_rows": len(dlq_rows),
-        "state_intervals": len(state_rows),
-        "schedule_intervals": len(schedule_silver_rows),
-    }
+    return metrics
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
