@@ -1,4 +1,3 @@
--- shortcut: full rebuild is seconds at 2M rows; switch to incremental delete+insert on interval_date past ~50M rows
 select
     cast(agent_id as bigint) as agent_id,
     cast(interval_start as timestamptz) as interval_start,
