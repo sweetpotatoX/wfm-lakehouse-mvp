@@ -8,9 +8,16 @@
 - `1%` corrupt JSON / invalid states
 
 ## Realistic Behaviour Model
-- **Teams**: 5 teams (`Enterprise` ~92.5% down to `Billing` ~84.8%)
+- **Teams**: 5 simulated team profiles (`Enterprise` `92.17%` down to `Support-Tier1` `83.40%` across 30 complete local days — synthetic demo profiles, not real findings)
 - **Personas**: `reliable` (60%), `average` (30%), `chronic` (10%)
-- **Behaviors**: Late logins (0–25m), break/lunch overruns (2–15m), early leaves (10–45m), ~3.5% full-day absences, ~8% overtime (15–60m).
+- **Exact generator constants** (`src/wfm/generator/simulate.py`, scaled by team/persona `deviation_mult`, capped at `MAX_DEVIATION_PROB=0.95` except absences):
+  - Late login: `BASE_LATE_PROB=0.35`, `4–15 min`
+  - Break/lunch overrun: `BASE_OVERRUN_PROB=0.48`, `3–10 min`
+  - Early leave: `BASE_EARLY_PROB=0.20`, `10–25 min`
+  - Mid-shift unplanned aux: `BASE_MID_SHIFT_AUX_PROB=0.95`, 1–2 brief `Break` (`MID_SHIFT_AUX_BREAK_PROB=0.80`) or `Offline` (20%) interruptions of `5–12 min` inside `Open` segments (`MID_SHIFT_AUX_TWO_PROB=0.70` chance of 2 when segment ≥ 30 min)
+  - Full-day absence: `BASE_ABSENCE_PROB=0.036` (capped at `MAX_ABSENCE_PROB=0.12`, ~`2.5%` realized)
+  - Overtime: `OVERTIME_PROB=0.08`, `15–60 min`
+- **Why deviations were moved mid-shift**: Earlier end-heavy probabilities stacked early leaves onto un-overlapped night hours, producing unrealistic red stripes on the site × hour heatmap. Spreading brief interruptions across `Open` segments eliminated that cliff (`MAN hr 3` moved from `29.4%` → `69.8%`).
 
 ## Quality Control & DLQ
 - **DLQ Routing**: `dlq/dt=<D>/dlq.parquet`
