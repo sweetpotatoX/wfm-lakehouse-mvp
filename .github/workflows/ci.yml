@@ -127,7 +127,7 @@ jobs:
       - name: Create Airflow virtualenv and install dependencies
         run: |
           uv venv .venv-af --python 3.12
-          uv pip install --python .venv-af "apache-airflow==3.0.2" --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.0.2/constraints-3.12.txt
+          uv pip install --python .venv-af "apache-airflow==3.0.6" --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.0.6/constraints-3.12.txt
           uv pip install --python .venv-af --no-deps -e .
 
       - name: Verify Airflow DAG import
