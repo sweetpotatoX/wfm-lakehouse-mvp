@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import logging
 import os
+import posixpath
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pyarrow as pa
 import pyarrow.fs as pafs
@@ -16,6 +21,13 @@ import pyarrow.parquet as pq
 
 from wfm.ingest.slice_intervals import slice_state
 from wfm.storage import ensure_parent_dir, get_fs, join_fs_path
+
+logger = logging.getLogger(__name__)
+
+
+class DataQualityError(RuntimeError):
+    """Raised when the run DLQ rate exceeds WFM_DLQ_MAX_RATE."""
+
 
 VALID_STATES = frozenset(
     {"Available", "On-Call", "ACW", "Break", "Lunch", "Training", "Offline"}
@@ -315,18 +327,64 @@ def _overwrite_partition(
     dir_path: str,
     filename: str,
     table: pa.Table,
+    *,
+    tmp_dir: str | None = None,
 ) -> str:
-    info = fs.get_file_info(dir_path)
-    if info.type == pafs.FileType.Directory:
-        fs.delete_dir_contents(dir_path)
-    elif info.type == pafs.FileType.File:
-        fs.delete_file(dir_path)
-    elif isinstance(fs, pafs.LocalFileSystem):
-        fs.create_dir(dir_path, recursive=True)
+    if tmp_dir is None:
+        if isinstance(fs, pafs.LocalFileSystem):
+            path = Path(dir_path)
+            staging_dir = join_fs_path(
+                fs, str(path.parent.parent), "_tmp", path.parent.name, path.name
+            )
+        else:
+            parent = posixpath.dirname(dir_path.rstrip("/"))
+            grandparent = posixpath.dirname(parent)
+            staging_dir = join_fs_path(
+                fs,
+                grandparent,
+                "_tmp",
+                posixpath.basename(parent),
+                posixpath.basename(dir_path.rstrip("/")),
+            )
+    else:
+        staging_dir = tmp_dir
 
+    tmp_path = join_fs_path(fs, staging_dir, f"{uuid4()}.parquet")
     target_path = join_fs_path(fs, dir_path, filename)
-    ensure_parent_dir(fs, target_path)
-    pq.write_table(table, target_path, filesystem=fs)
+    try:
+        ensure_parent_dir(fs, tmp_path)
+        pq.write_table(table, tmp_path, filesystem=fs)
+
+        if fs.get_file_info(dir_path).type == pafs.FileType.File:
+            fs.delete_file(dir_path)
+        ensure_parent_dir(fs, target_path)
+        # shortcut: S3 move is CopyObject+DeleteObject and state/schedule swap separately; upgrade to Iceberg/Delta for multi-table ACID commits
+        fs.move(tmp_path, target_path)
+    finally:
+        with contextlib.suppress(OSError):
+            if fs.get_file_info(tmp_path).type == pafs.FileType.File:
+                fs.delete_file(tmp_path)
+        if isinstance(fs, pafs.LocalFileSystem):
+            # Remove only empty staging dirs so concurrent runs keep their temp files.
+            current = Path(staging_dir)
+            while current != current.parent:
+                name = current.name
+                try:
+                    current.rmdir()
+                except OSError:
+                    break
+                if name == "_tmp":
+                    break
+                current = current.parent
+
+    for entry in fs.get_file_info(pafs.FileSelector(dir_path, recursive=False)):
+        if entry.base_name == filename:
+            continue
+        if entry.type == pafs.FileType.File:
+            fs.delete_file(entry.path)
+        elif entry.type == pafs.FileType.Directory:
+            fs.delete_dir(entry.path)
+
     return target_path
 
 
@@ -377,29 +435,77 @@ def run(run_date: date, storage_root: str) -> dict[str, Any]:
     state_dir = join_fs_path(fs, base_path, "silver", "agent_state_intervals", f"interval_date={curr_str}")
     sched_dir = join_fs_path(fs, base_path, "silver", "schedule_intervals", f"interval_date={curr_str}")
 
-    _overwrite_partition(fs, dlq_dir, "dlq.parquet", pa.Table.from_pylist(dlq_rows, schema=DLQ_SCHEMA))
+    dlq_tmp_dir = join_fs_path(fs, base_path, "dlq", "_tmp", f"dt={curr_str}")
+    state_tmp_dir = join_fs_path(
+        fs, base_path, "silver", "_tmp", "agent_state_intervals", f"interval_date={curr_str}"
+    )
+    sched_tmp_dir = join_fs_path(
+        fs, base_path, "silver", "_tmp", "schedule_intervals", f"interval_date={curr_str}"
+    )
+
+    _overwrite_partition(
+        fs,
+        dlq_dir,
+        "dlq.parquet",
+        pa.Table.from_pylist(dlq_rows, schema=DLQ_SCHEMA),
+        tmp_dir=dlq_tmp_dir,
+    )
+
+    input_lines = len(curr_valid) + len(parse_dlq)
+    dedup_dropped = (len(prev_valid) + len(curr_valid)) - len(deduped)
+    dlq_count = len(dlq_rows)
+    dlq_rate = round(dlq_count / max(input_lines, 1), 6)
+    max_rate = float(os.environ.get("WFM_DLQ_MAX_RATE", "0.05"))
+
+    metrics: dict[str, Any] = {
+        "date": curr_str,
+        "input_lines": input_lines,
+        "valid": len(curr_valid),
+        "dedup_dropped": dedup_dropped,
+        "dlq": dlq_count,
+        "silver_state_rows": len(state_rows),
+        "silver_schedule_rows": len(schedule_silver_rows),
+        "dlq_rate": dlq_rate,
+        "valid_events": len(curr_valid),
+        "deduped_events": len(deduped),
+        "resolved_events": len(resolved),
+        "dlq_rows": dlq_count,
+        "state_intervals": len(state_rows),
+        "schedule_intervals": len(schedule_silver_rows),
+    }
+
+    logger.info("[WFM_RUN_METRICS] %s", json.dumps(metrics))
+
+    if dlq_rate > max_rate:
+        raise DataQualityError(
+            f"DLQ rate {dlq_rate:.4f} exceeds max {max_rate:.4f} for {curr_str} "
+            f"(dlq={dlq_count} / input={input_lines})"
+        )
+    if dlq_rate > 0.02:
+        logger.warning(
+            "Elevated DLQ rate %.4f for %s (dlq=%d / input=%d)",
+            dlq_rate,
+            curr_str,
+            dlq_count,
+            input_lines,
+        )
+
     _overwrite_partition(
         fs,
         state_dir,
-        "part-0.parquet",
+        "data.parquet",
         pa.Table.from_pylist(state_rows, schema=SILVER_STATE_SCHEMA),
+        tmp_dir=state_tmp_dir,
     )
     _overwrite_partition(
         fs,
         sched_dir,
-        "part-0.parquet",
+        "data.parquet",
         pa.Table.from_pylist(schedule_silver_rows, schema=SILVER_SCHEDULE_SCHEMA),
+        tmp_dir=sched_tmp_dir,
     )
 
-    return {
-        "date": curr_str,
-        "valid_events": len(curr_valid),
-        "deduped_events": len(deduped),
-        "resolved_events": len(resolved),
-        "dlq_rows": len(dlq_rows),
-        "state_intervals": len(state_rows),
-        "schedule_intervals": len(schedule_silver_rows),
-    }
+    return metrics
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
