@@ -25,12 +25,15 @@ default_args: dict[str, Any] = {
 }
 
 
+_start_date = date.fromisoformat(os.environ.get("WFM_START_DATE", "2026-11-01"))
+
+
 @dag(
     dag_id="wfm_daily",
     schedule="@daily",
-    start_date=datetime(2026, 11, 1, tzinfo=UTC),
-    end_date=datetime(2026, 11, 30, tzinfo=UTC),
-    catchup=True,
+    start_date=datetime(_start_date.year, _start_date.month, _start_date.day, tzinfo=UTC),
+    catchup=False,
+    is_paused_upon_creation=True,
     max_active_runs=1,
     default_args=default_args,
 )
