@@ -355,47 +355,46 @@ def main() -> None:
         st.subheader("Daily Adherence Trend by Team")
         st.plotly_chart(_build_daily_trend(filtered_team))
 
-    # Row 2: Heatmap & worst 15-min intervals
-    row2_left, row2_right = st.columns([1.15, 1.0])
-    with row2_left:
-        st.subheader("Hour-of-Day × Weekday Adherence")
-        st.caption("Filtered by site only (full 30-day period, all teams).")
-        if filtered_heatmap.empty:
-            st.info("No heatmap data for the selected sites.")
-        else:
-            st.plotly_chart(_build_heatmap(filtered_heatmap))
-    with row2_right:
-        st.subheader("Worst 15-Min Intervals")
-        st.caption("Top gaps by lost adherence minutes (filtered by site, team, and date).")
-        if filtered_worst.empty:
-            st.info("No worst-interval records match the current filters.")
-        else:
-            filtered_worst["adherence_gap_min"] = filtered_worst["adherence_gap_seconds"] / 60.0
-            worst_display = filtered_worst.sort_values("adherence_gap_min", ascending=False)[
-                [
-                    "local_interval_start",
-                    "site",
-                    "team",
-                    "agents_scheduled",
-                    "adherence_pct",
-                    "adherence_gap_min",
-                ]
+    # Row 2: Heatmap (full width for crisp 24h readability)
+    st.subheader("Hour-of-Day × Weekday Adherence")
+    st.caption("Filtered by site only (full 30-day period, all teams).")
+    if filtered_heatmap.empty:
+        st.info("No heatmap data for the selected sites.")
+    else:
+        st.plotly_chart(_build_heatmap(filtered_heatmap))
+
+    # Row 3: Worst 15-min intervals (full width so no columns clip)
+    st.subheader("Worst 15-Min Intervals")
+    st.caption("Top gaps by lost adherence minutes (filtered by site, team, and date).")
+    if filtered_worst.empty:
+        st.info("No worst-interval records match the current filters.")
+    else:
+        filtered_worst["adherence_gap_min"] = filtered_worst["adherence_gap_seconds"] / 60.0
+        worst_display = filtered_worst.sort_values("adherence_gap_min", ascending=False)[
+            [
+                "local_interval_start",
+                "site",
+                "team",
+                "agents_scheduled",
+                "adherence_pct",
+                "adherence_gap_min",
             ]
-            st.dataframe(
-                worst_display,
-                hide_index=True,
-                height=340,
-                column_config={
-                    "local_interval_start": st.column_config.DatetimeColumn(
-                        "Interval Start", format="YYYY-MM-DD HH:mm"
-                    ),
-                    "site": st.column_config.TextColumn("Site"),
-                    "team": st.column_config.TextColumn("Team"),
-                    "agents_scheduled": st.column_config.NumberColumn("Agents", format="%d"),
-                    "adherence_pct": st.column_config.NumberColumn("Adherence", format="%.1f%%"),
-                    "adherence_gap_min": st.column_config.NumberColumn("Gap (min)", format="%.1f"),
-                },
-            )
+        ]
+        st.dataframe(
+            worst_display,
+            hide_index=True,
+            height=300,
+            column_config={
+                "local_interval_start": st.column_config.DatetimeColumn(
+                    "Interval Start", format="YYYY-MM-DD HH:mm"
+                ),
+                "site": st.column_config.TextColumn("Site"),
+                "team": st.column_config.TextColumn("Team"),
+                "agents_scheduled": st.column_config.NumberColumn("Agents", format="%d"),
+                "adherence_pct": st.column_config.NumberColumn("Adherence", format="%.1f%%"),
+                "adherence_gap_min": st.column_config.NumberColumn("Gap (min)", format="%.1f"),
+            },
+        )
 
     # Row 3: Bottom 10 agents by adherence
     st.subheader("Bottom 10 Agents by Adherence")
