@@ -10,6 +10,7 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -21,6 +22,22 @@ ACTIVITIES = ("Open", "Break", "Lunch", "Training", "Off")
 
 TEAMS = ("Support-Tier1", "Support-Tier2", "Billing", "Retention", "Enterprise")
 SITES = ("NYC", "LDN", "BER", "MAN", "SGP")
+SITE_TZ = {
+    "NYC": "America/New_York",
+    "LDN": "Europe/London",
+    "BER": "Europe/Berlin",
+    "MAN": "Asia/Manila",
+    "SGP": "Asia/Singapore",
+}
+# Site-local shift start hours chosen so UTC start stays within 01:00..21:00 across DST states,
+# and NYC 14:00 local (18:00/19:00 UTC + 8.5h) crosses 00:00 UTC year-round.
+SITE_LOCAL_SHIFT_HOURS: dict[str, tuple[int, ...]] = {
+    "NYC": (7, 9, 11, 14),
+    "LDN": (7, 9, 12, 16),
+    "BER": (7, 9, 12, 16),
+    "MAN": (9, 12, 15, 19),
+    "SGP": (9, 12, 15, 19),
+}
 SKILLS = ("Voice-EN", "Voice-ES", "Chat-Tech", "Email-Billing", "VIP-Escalation")
 
 FIRST_NAMES = (
@@ -88,30 +105,43 @@ def _deterministic_uuid(rng: random.Random) -> str:
     return str(uuid.UUID(int=rng.getrandbits(128), version=4))
 
 
+def _resolve_shift_start_utc(shift_date: date, local_hour: int, tz_name: str) -> datetime:
+    """Resolve a site-local shift start hour to a UTC datetime on shift_date."""
+    tz = ZoneInfo(tz_name)
+    for day_offset in (0, -1, 1):
+        candidate = shift_date + timedelta(days=day_offset)
+        local_dt = datetime(
+            candidate.year, candidate.month, candidate.day, local_hour, 0, tzinfo=tz
+        )
+        utc_dt = local_dt.astimezone(UTC)
+        if utc_dt.date() == shift_date:
+            return utc_dt
+    raise ValueError(
+        f"Could not resolve {tz_name} {local_hour:02d}:00 to UTC date {shift_date.isoformat()}"
+    )
+
+
 def _build_agents(
     num_agents: int,
     start_date: date,
     days: int,
     rng: random.Random,
-) -> tuple[list[dict[str, Any]], set[int], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     start_utc = datetime(start_date.year, start_date.month, start_date.day, 0, 0, tzinfo=UTC)
     agents: list[dict[str, Any]] = []
     changelog_rows: list[dict[str, Any]] = []
-
-    n_night = max(1, round(0.125 * num_agents))
-    night_agents = set(rng.sample(range(1, num_agents + 1), min(n_night, num_agents)))
-    day_shift_hours = (8, 12, 14)
 
     for agent_id in range(1, num_agents + 1):
         first = FIRST_NAMES[(agent_id - 1) % len(FIRST_NAMES)]
         last = LAST_NAMES[((agent_id - 1) // len(FIRST_NAMES) + agent_id) % len(LAST_NAMES)]
         name = f"{first} {last}"
         team = rng.choice(TEAMS)
-        site = rng.choice(SITES)
+        site = SITES[(agent_id - 1) % len(SITES)]
         skill = rng.choice(SKILLS)
         init_updated = start_utc - timedelta(days=rng.randint(1, 30))
 
-        shift_hour = 20 if agent_id in night_agents else day_shift_hours[agent_id % len(day_shift_hours)]
+        local_hours = SITE_LOCAL_SHIFT_HOURS[site]
+        local_shift_hour = local_hours[((agent_id - 1) // len(SITES)) % len(local_hours)]
         agents.append(
             {
                 "agent_id": agent_id,
@@ -119,7 +149,7 @@ def _build_agents(
                 "team": team,
                 "site": site,
                 "skill": skill,
-                "shift_hour": shift_hour,
+                "local_shift_hour": local_shift_hour,
             }
         )
         changelog_rows.append(
@@ -159,7 +189,7 @@ def _build_agents(
         )
 
     changelog_rows.sort(key=lambda r: (r["updated_at"], r["agent_id"]))
-    return agents, night_agents, changelog_rows
+    return agents, changelog_rows
 
 
 def _build_shift_segments(
@@ -336,7 +366,7 @@ def simulate(
     rng = random.Random(seed)
     fs, base_path = get_fs(storage_root)
 
-    agents, _night_agents, changelog_rows = _build_agents(num_agents, start_date, days, rng)
+    agents, changelog_rows = _build_agents(num_agents, start_date, days, rng)
 
     changelog_path = join_fs_path(fs, base_path, "bronze", "agents", "agents_changelog.parquet")
     ensure_parent_dir(fs, changelog_path)
@@ -350,12 +380,21 @@ def simulate(
         shift_date = start_date + timedelta(days=day_idx)
         dt_str = shift_date.isoformat()
         date_strs.append(dt_str)
-        day_utc = datetime(shift_date.year, shift_date.month, shift_date.day, 0, 0, tzinfo=UTC)
 
         schedule_rows: list[dict[str, Any]] = []
         for agent in agents:
             agent_id = agent["agent_id"]
-            shift_start = day_utc + timedelta(hours=agent["shift_hour"])
+            shift_start = _resolve_shift_start_utc(
+                shift_date,
+                agent["local_shift_hour"],
+                SITE_TZ[agent["site"]],
+            )
+            assert shift_start.date() == shift_date, (
+                f"Shift start {shift_start.isoformat()} date != {dt_str}"
+            )
+            assert 1 <= shift_start.hour <= 21, (
+                f"Shift start hour {shift_start.hour} outside 01..21 for {agent['site']}"
+            )
             is_off_day = days >= 5 and day_idx > 0 and (day_idx + agent_id) % 7 in (5, 6)
 
             if is_off_day:
