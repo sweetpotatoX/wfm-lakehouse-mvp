@@ -90,6 +90,7 @@ jobs:
               endpoint_override="http://localhost:9000",
               region="us-east-1",
               scheme="http",
+              allow_bucket_creation=True,
           )
           for b in ("bronze", "silver", "dlq"):
               fs.create_dir(b)
