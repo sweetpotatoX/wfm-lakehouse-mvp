@@ -1,0 +1,35 @@
+version: 2
+
+sources:
+  - name: silver
+    tables:
+      - name: agent_state_intervals
+        config:
+          external_location: >-
+            read_parquet('{{ var("silver_root", "s3://silver" if target.name == "dev" else "./data/silver") }}/agent_state_intervals/*/*.parquet', hive_partitioning = true)
+          loaded_at_field: interval_start
+          freshness:
+            warn_after:
+              count: 36
+              period: hour
+      - name: schedule_intervals
+        config:
+          external_location: >-
+            read_parquet('{{ var("silver_root", "s3://silver" if target.name == "dev" else "./data/silver") }}/schedule_intervals/*/*.parquet', hive_partitioning = true)
+          loaded_at_field: interval_start
+          freshness:
+            warn_after:
+              count: 36
+              period: hour
+
+  - name: bronze
+    tables:
+      - name: agents_changelog
+        config:
+          external_location: >-
+            read_parquet('{{ var("bronze_root", "s3://bronze" if target.name == "dev" else "./data/bronze") }}/agents/agents_changelog.parquet')
+          loaded_at_field: updated_at
+          freshness:
+            warn_after:
+              count: 36
+              period: hour

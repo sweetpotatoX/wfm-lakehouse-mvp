@@ -1,0 +1,93 @@
+unit_tests:
+  - name: test_adherence_open_productive_states
+    description: "Open schedule counts Available, On-Call, and ACW as in-adherence and handle seconds."
+    model: int_agent_interval_adherence
+    given:
+      - input: ref('stg_agent_state_intervals')
+        rows:
+          - {agent_id: 1, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'Available', seconds: 300}
+          - {agent_id: 1, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'On-Call', seconds: 400}
+          - {agent_id: 1, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'ACW', seconds: 200}
+      - input: ref('stg_schedule_intervals')
+        rows:
+          - {agent_id: 1, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', activity: 'Open', seconds: 900}
+    expect:
+      rows:
+        - agent_id: 1
+          scheduled_activity: 'Open'
+          scheduled_seconds: 900
+          in_adherence_seconds: 900
+          available_seconds: 300
+          on_call_seconds: 400
+          acw_seconds: 200
+          break_seconds: 0
+          lunch_seconds: 0
+          training_seconds: 0
+          offline_seconds: 0
+          worked_seconds: 900
+          total_state_seconds: 900
+          handle_seconds: 600
+
+  - name: test_adherence_open_break_out_of_adherence
+    description: "Break during an Open schedule counts as worked but not in adherence."
+    model: int_agent_interval_adherence
+    given:
+      - input: ref('stg_agent_state_intervals')
+        rows:
+          - {agent_id: 2, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'Break', seconds: 900}
+      - input: ref('stg_schedule_intervals')
+        rows:
+          - {agent_id: 2, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', activity: 'Open', seconds: 900}
+    expect:
+      rows:
+        - agent_id: 2
+          scheduled_activity: 'Open'
+          scheduled_seconds: 900
+          in_adherence_seconds: 0
+          break_seconds: 900
+          worked_seconds: 900
+          total_state_seconds: 900
+          handle_seconds: 0
+
+  - name: test_adherence_off_excluded_from_scheduled
+    description: "Off schedule activity is excluded from scheduled_seconds and in_adherence_seconds."
+    model: int_agent_interval_adherence
+    given:
+      - input: ref('stg_agent_state_intervals')
+        rows:
+          - {agent_id: 3, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'Offline', seconds: 900}
+      - input: ref('stg_schedule_intervals')
+        rows:
+          - {agent_id: 3, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', activity: 'Off', seconds: 900}
+    expect:
+      rows:
+        - agent_id: 3
+          scheduled_activity: 'Off'
+          scheduled_seconds: 0
+          in_adherence_seconds: 0
+          offline_seconds: 900
+          worked_seconds: 0
+          total_state_seconds: 900
+          handle_seconds: 0
+
+  - name: test_adherence_overtime_without_schedule
+    description: "Worked state with no schedule row counts in worked_seconds and handle_seconds, not scheduled_seconds."
+    model: int_agent_interval_adherence
+    given:
+      - input: ref('stg_agent_state_intervals')
+        rows:
+          - {agent_id: 4, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'On-Call', seconds: 600}
+          - {agent_id: 4, interval_start: '2026-11-01 10:00:00+00', interval_date: '2026-11-01', state: 'ACW', seconds: 300}
+      - input: ref('stg_schedule_intervals')
+        rows: []
+    expect:
+      rows:
+        - agent_id: 4
+          scheduled_activity: 'Off'
+          scheduled_seconds: 0
+          in_adherence_seconds: 0
+          on_call_seconds: 600
+          acw_seconds: 300
+          worked_seconds: 900
+          total_state_seconds: 900
+          handle_seconds: 900

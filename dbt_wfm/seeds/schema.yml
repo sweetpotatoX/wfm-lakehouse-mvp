@@ -1,0 +1,29 @@
+version: 2
+
+seeds:
+  - name: sites
+    description: "Site reference seed mapping WFM site codes to IANA timezones and display names."
+    columns:
+      - name: site
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 'NYC'
+                  - 'LDN'
+                  - 'BER'
+                  - 'MAN'
+                  - 'SGP'
+      - name: timezone
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 'America/New_York'
+                  - 'Europe/London'
+                  - 'Europe/Berlin'
+                  - 'Asia/Manila'
+                  - 'Asia/Singapore'

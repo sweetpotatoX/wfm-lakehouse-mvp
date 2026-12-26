@@ -5,6 +5,7 @@ config-version: 2
 profile: 'dbt_wfm'
 
 model-paths: ["models"]
+seed-paths: ["seeds"]
 test-paths: ["tests"]
 
 clean-targets:

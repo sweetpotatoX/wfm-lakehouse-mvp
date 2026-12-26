@@ -1,4 +1,3 @@
--- shortcut: full rebuild is seconds at 2M rows; switch to incremental delete+insert on interval_date past ~50M rows
 with state_pivoted as (
     select
         agent_id,
