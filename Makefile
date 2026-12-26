@@ -1,4 +1,4 @@
-.PHONY: up generate test dbt
+.PHONY: up generate test dbt env
 
 up:
 	docker compose up -d
@@ -11,3 +11,6 @@ test:
 
 dbt:
 	uv run dbt build --project-dir dbt_wfm --profiles-dir dbt_wfm --target ci
+
+env:
+	uv run python -c "import shutil,os; os.path.exists('.env') or shutil.copy('.env.example','.env')"
