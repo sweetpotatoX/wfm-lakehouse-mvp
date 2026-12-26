@@ -25,11 +25,13 @@ flowchart LR
 
 ## What's interesting
 
-- **Realistic multi-site synthetic WFM data**: 5 IANA timezones plus NYC DST fall-back, team and persona adherence profiles, absences, and overtime (`87.97%` fleet adherence, `89.96%` median, `7.70 pp` team spread, `2.54%` shrinkage).
-- **Python interval slicer (PyArrow for Parquet I/O)**: Handles midnight-crossing shifts via `D-1 + D` lookback, open-ended states, deterministic deduplication, and 15-minute UTC buckets.
-- **Safe writes & observability**: Atomic `_tmp` → `fs.move` partition swap to `data.parquet`, `WFM_DLQ_MAX_RATE=0.05` quality gate before swapping, and `[WFM_RUN_METRICS]` JSON logging.
-- **`dbt-duckdb` Star Schema**: `external_location` sources and freshness checks, deterministic SQL SCD Type 2, site-local `fct_team_daily`, 5 dbt unit tests, and Silver ↔ Gold seconds reconciliation (`104` total dbt checks).
-- **Orchestration & CI**: Airflow `3.0.6` `wfm_daily` DAG (`~2.58 GiB` total Docker RAM) with structured `FileNotFoundError` alerting, plus 3-job GitHub Actions CI (`ci`, MinIO S3 `integration`, `dag-import`).
+- **Realistic demo dataset**: Five global sites with local timezones (including New York daylight saving time), late logins, brief mid-shift breaks, absences, and overtime—built to demonstrate team-level WFM analysis, not real company findings. Across 30 complete local days (`2026-11-01`–`2026-11-30`), simulated fleet adherence is `87.83%` (`90.20%` median, `8.77 pp` team spread, `95.38%` conformance, `70.09%` occupancy, `2.49%` absence shrinkage).
+- **Handles messy overnight logs**: A Python interval slicer (PyArrow for Parquet I/O) combines yesterday's and today's raw feeds so midnight-crossing shifts, duplicate events, and missing end times land cleanly in 15-minute buckets.
+- **Fails safely on bad data**: Broken rows go to a quarantine queue, runs abort before overwriting good data if too many rows fail, and updates swap files atomically after logging row counts.
+- **Tested warehouse modeling**: `dbt-duckdb` tracks agent team transfers over time, reports by each site's local day, runs unit and data checks (`104` total), and proves every second reconciles from Silver to Gold.
+- **Repeatable orchestration & CI**: Airflow `3.0.6` runs the daily pipeline in `~2.58 GiB` of Docker RAM with structured `FileNotFoundError` alerts, and GitHub Actions tests local, S3 (MinIO), and DAG imports on every PR.
+
+> Team differences in the dashboard come from simulated generator profiles — this is a demo of the analysis workflow, not real company findings.
 
 ## Quickstart
 
@@ -60,7 +62,7 @@ docker compose exec airflow airflow backfill create --dag-id wfm_daily --from-da
 - [Configuration](docs/configuration.md) — environment variables, defaults, and storage targets.
 - [Verification](docs/verification.md) — 30-day counts, reconciled totals, RAM, sample logs, and CI matrix.
 - [Operations & Runbook](docs/operations.md) — local dev, Docker stack, backfills, freshness, and dashboard export.
-- [Changelog](CHANGELOG.md) — release history (`v1.0.0` → `v1.2.0`).
+- [Changelog](CHANGELOG.md) — release history (`v1.0.0` → `v1.2.1`).
 - **Architecture Decision Records (`docs/decisions/`)**:
   [0001 DuckDB over Spark](docs/decisions/0001-duckdb-over-spark.md) ·
   [0002 SQL SCD2 over snapshots](docs/decisions/0002-sql-scd2-over-snapshots.md) ·
@@ -69,7 +71,7 @@ docker compose exec airflow airflow backfill create --dag-id wfm_daily --from-da
 
 ## Known limits & next steps
 
-- **Full-rebuild dbt models**: `fct_interval_performance` rebuilds in seconds at ~203k rows; switch to incremental `delete+insert` on `interval_date` past ~50M rows.
+- **Full-rebuild dbt models**: `fct_interval_performance` rebuilds in seconds at ~205k rows; switch to incremental `delete+insert` on `interval_date` past ~50M rows.
 - **No multi-day late-arrival window**: ingestion looks back `D-1 + D` only, not stragglers arriving multiple days late.
 - **Single-node DuckDB file lock**: concurrent writers contend on the `.duckdb` file, requiring `--max-active-runs 1` on backfills.
 - **Object-store swap & deferred scope**: S3 `fs.move` runs as CopyObject + DeleteObject rather than atomic rename; cloud deployment and call-volume forecasting are deferred.

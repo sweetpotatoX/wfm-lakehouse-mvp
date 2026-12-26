@@ -71,6 +71,16 @@ def load_tables() -> dict[str, pd.DataFrame]:
     }
 
 
+def _team_chain(teams: pd.Series) -> str:
+    """Join consecutive distinct team names with arrows to preserve transfer order."""
+    chain: list[str] = []
+    for team in teams:
+        team_name = str(team)
+        if not chain or chain[-1] != team_name:
+            chain.append(team_name)
+    return " → ".join(chain)
+
+
 def _build_team_bar(team_df: pd.DataFrame, fleet_adherence: float | None) -> go.Figure:
     """Build horizontal bar chart of duration-weighted adherence by team."""
     grouped = (
@@ -105,16 +115,16 @@ def _build_team_bar(team_df: pd.DataFrame, fleet_adherence: float | None) -> go.
             line_dash="dash",
             line_color="#334155",
             line_width=1.5,
+            layer="below",
             annotation_text=f"Filtered avg {fleet_adherence:.1f}%",
             annotation_position="top",
             annotation_font={"size": 11, "color": "#334155"},
         )
 
-    x_min = max(0.0, min(70.0, float(grouped["adherence_pct"].min()) - 5.0))
     fig.update_layout(
         height=340,
         margin={"l": 10, "r": 40, "t": 34, "b": 16},
-        xaxis={"title": "Adherence (%)", "range": [x_min, 102.0], "ticksuffix": "%"},
+        xaxis={"title": "Adherence (%)", "range": [0, 106.0], "ticksuffix": "%"},
         yaxis={"title": None},
         plot_bgcolor="rgba(0,0,0,0)",
         paper_bgcolor="rgba(0,0,0,0)",
@@ -123,7 +133,10 @@ def _build_team_bar(team_df: pd.DataFrame, fleet_adherence: float | None) -> go.
     return fig
 
 
-def _build_daily_trend(team_df: pd.DataFrame) -> go.Figure:
+def _build_daily_trend(
+    team_df: pd.DataFrame,
+    partial_dates: list | None = None,
+) -> go.Figure:
     """Build daily adherence trend line chart by team from summed seconds."""
     grouped = (
         team_df.groupby(["local_date", "team"], as_index=False)[
@@ -151,6 +164,29 @@ def _build_daily_trend(team_df: pd.DataFrame) -> go.Figure:
                     "Adherence: %{y:.2f}%<extra></extra>"
                 ),
             )
+        )
+
+    for pdate in partial_dates or []:
+        x_val = pdate.isoformat()
+        fig.add_shape(
+            type="line",
+            x0=x_val,
+            x1=x_val,
+            y0=0,
+            y1=1,
+            yref="paper",
+            line={"color": "#64748b", "width": 1.3, "dash": "dot"},
+        )
+        fig.add_annotation(
+            x=x_val,
+            y=1.0,
+            yref="paper",
+            text="Partial day",
+            showarrow=False,
+            font={"size": 10, "color": "#64748b"},
+            xanchor="right",
+            yanchor="top",
+            xshift=-4,
         )
 
     min_val = float(grouped["adherence_pct"].min())
@@ -250,19 +286,34 @@ def main() -> None:
 
     all_sites = sorted(team_daily["site"].unique())
     all_teams = sorted(team_daily["team"].unique())
-    min_date = team_daily["local_date"].min()
-    max_date = team_daily["local_date"].max()
+    n_agents = int(agent_daily["agent_id"].nunique())
 
-    st.title("WFM Schedule Adherence Dashboard")
-    st.caption(
-        f"Synthetic 30-day contact center dataset · 200 agents · {len(all_sites)} sites · "
-        f"{min_date.isoformat()} to {max_date.isoformat()} (local dates)"
-    )
+    daily_counts = team_daily.groupby("local_date")["agent_days"].sum()
+    median_agent_days = float(daily_counts.median())
+    complete_dates = sorted(daily_counts[daily_counts >= 0.5 * median_agent_days].index)
+    partial_dates = sorted(daily_counts[daily_counts < 0.5 * median_agent_days].index)
 
     with st.sidebar:
         st.header("Filters")
         selected_sites = st.multiselect("Site", options=all_sites, default=all_sites)
         selected_teams = st.multiselect("Team", options=all_teams, default=all_teams)
+        include_partial = False
+        if partial_dates:
+            partial_label = (
+                f"Include partial spillover day ({partial_dates[0].isoformat()})"
+                if len(partial_dates) == 1
+                else "Include partial spillover days "
+                f"({', '.join(d.isoformat() for d in partial_dates)})"
+            )
+            include_partial = st.checkbox(partial_label, value=False)
+
+        active_dates = sorted(daily_counts.index) if include_partial else complete_dates
+        active_team = team_daily[team_daily["local_date"].isin(active_dates)]
+        active_agent = agent_daily[agent_daily["local_date"].isin(active_dates)]
+        active_worst = worst_intervals[worst_intervals["local_date"].isin(active_dates)]
+        min_date = active_team["local_date"].min()
+        max_date = active_team["local_date"].max()
+
         date_range = st.slider(
             "Date range (local date)",
             min_value=min_date,
@@ -276,31 +327,45 @@ def main() -> None:
             "(duration-weighted), never unweighted averages of daily percentages."
         )
 
+    day_summary = (
+        f"{len(complete_dates)} complete local days"
+        if not include_partial or not partial_dates
+        else (
+            f"{len(complete_dates)} complete + {len(partial_dates)} partial "
+            f"local day{'s' if len(partial_dates) != 1 else ''}"
+        )
+    )
+    st.title("WFM Schedule Adherence Dashboard")
+    st.caption(
+        f"Synthetic demo dataset (simulated team profiles) · {n_agents} agents · "
+        f"{len(all_sites)} sites · {min_date.isoformat()} to {max_date.isoformat()} ({day_summary})"
+    )
+
     if not selected_sites or not selected_teams:
         st.info("Select at least one site and one team in the sidebar to view metrics.")
         st.stop()
 
     start_date, end_date = date_range if isinstance(date_range, tuple) else (date_range, date_range)
 
-    filtered_team = team_daily[
-        team_daily["site"].isin(selected_sites)
-        & team_daily["team"].isin(selected_teams)
-        & team_daily["local_date"].between(start_date, end_date)
+    filtered_team = active_team[
+        active_team["site"].isin(selected_sites)
+        & active_team["team"].isin(selected_teams)
+        & active_team["local_date"].between(start_date, end_date)
     ]
     if filtered_team.empty or filtered_team["scheduled_seconds"].sum() <= 0:
         st.warning("No scheduled intervals match the selected filters.")
         st.stop()
 
-    filtered_agent = agent_daily[
-        agent_daily["site"].isin(selected_sites)
-        & agent_daily["team"].isin(selected_teams)
-        & agent_daily["local_date"].between(start_date, end_date)
+    filtered_agent = active_agent[
+        active_agent["site"].isin(selected_sites)
+        & active_agent["team"].isin(selected_teams)
+        & active_agent["local_date"].between(start_date, end_date)
     ]
     filtered_heatmap = interval_heatmap[interval_heatmap["site"].isin(selected_sites)]
-    filtered_worst = worst_intervals[
-        worst_intervals["site"].isin(selected_sites)
-        & worst_intervals["team"].isin(selected_teams)
-        & worst_intervals["local_date"].between(start_date, end_date)
+    filtered_worst = active_worst[
+        active_worst["site"].isin(selected_sites)
+        & active_worst["team"].isin(selected_teams)
+        & active_worst["local_date"].between(start_date, end_date)
     ].copy()
 
     # KPI tiles strictly from summed seconds
@@ -347,13 +412,28 @@ def main() -> None:
         )
 
     # Row 1: Team comparison & daily trend
+    visible_partial = (
+        [d for d in partial_dates if start_date <= d <= end_date] if include_partial else []
+    )
     row1_left, row1_right = st.columns(2)
     with row1_left:
         st.subheader("Adherence by Team")
         st.plotly_chart(_build_team_bar(filtered_team, adherence))
+        st.caption(
+            "Team differences are driven by simulated generator profiles to demonstrate "
+            "team-level WFM analysis, not real operational findings."
+        )
     with row1_right:
         st.subheader("Daily Adherence Trend by Team")
-        st.plotly_chart(_build_daily_trend(filtered_team))
+        st.plotly_chart(_build_daily_trend(filtered_team, partial_dates=visible_partial))
+        if visible_partial:
+            detail = ", ".join(
+                f"{d.isoformat()}: {int(daily_counts[d])} agent-days" for d in visible_partial
+            )
+            st.caption(
+                f"Dotted line marks partial spillover day ({detail} vs "
+                f"{round(median_agent_days)} normally)."
+            )
 
     # Row 2: Heatmap (full width for crisp 24h readability)
     st.subheader("Hour-of-Day × Weekday Adherence")
@@ -383,7 +463,7 @@ def main() -> None:
         st.dataframe(
             worst_display,
             hide_index=True,
-            height=300,
+            height=318,
             column_config={
                 "local_interval_start": st.column_config.DatetimeColumn(
                     "Interval Start", format="YYYY-MM-DD HH:mm"
@@ -396,17 +476,25 @@ def main() -> None:
             },
         )
 
-    # Row 3: Bottom 10 agents by adherence
+    # Row 4: Bottom 10 agents by adherence
     st.subheader("Bottom 10 Agents by Adherence")
+    st.caption("→ indicates an SCD2 mid-month team transfer (metrics combined per agent).")
     sched_agents = filtered_agent[filtered_agent["scheduled_seconds"] > 0]
     if sched_agents.empty:
         st.info("No scheduled agent days match the current filters.")
     else:
         agent_agg = (
-            sched_agents.groupby(["agent_id", "name", "site", "team", "skill"], as_index=False)[
-                ["scheduled_seconds", "in_adherence_seconds", "worked_seconds"]
-            ]
-            .sum()
+            sched_agents.sort_values(["agent_id", "local_date"])
+            .groupby("agent_id", as_index=False)
+            .agg(
+                name=("name", "last"),
+                site=("site", "last"),
+                team=("team", _team_chain),
+                skill=("skill", "last"),
+                scheduled_seconds=("scheduled_seconds", "sum"),
+                in_adherence_seconds=("in_adherence_seconds", "sum"),
+                worked_seconds=("worked_seconds", "sum"),
+            )
             .query("scheduled_seconds > 0")
         )
         agent_agg["scheduled_hours"] = agent_agg["scheduled_seconds"] / 3600.0

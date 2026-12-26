@@ -3,6 +3,13 @@
 All notable changes to `wfm-lakehouse-mvp` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1] - 2026-12-26
+
+### Changed
+- Rebalanced `src/wfm/generator/simulate.py` to distribute brief mid-shift `Break`/`Offline` interruptions inside `Open` segments instead of stacking early leaves on un-overlapped night hours (`MAN hr 3` improved from `29.4%` → `69.8%`), and refreshed the exported dashboard Parquet sample.
+- Updated `dashboard/app.py` to exclude the partial `2026-12-01` local day by default (with a sidebar toggle), deduplicate transferred agents (e.g., Agent 50 SCD2 team transfer), start the team adherence bar chart at `0%`, and polish table heights; refreshed `docs/img/dashboard.png`.
+- Rewrote `README.md` (`What's interesting`) in plain, reviewer-friendly English, framed team differences explicitly as simulated demo profiles, and refreshed `docs/data-contract.md` and `docs/verification.md` with `v1.2.1` metrics and generator constants.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added
