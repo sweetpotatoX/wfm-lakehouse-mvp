@@ -1,5 +1,5 @@
 .venv/
-data/
+/data/
 dbt_wfm/target/
 dbt_wfm/logs/
 dbt_wfm/.user.yml
